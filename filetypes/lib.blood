@@ -1,0 +1,93 @@
+/// File type identification from leading bytes and file names.
+///
+/// `filetypes.identify(bytes, name)` names the type of a file from its first bytes (pass at
+/// most `filetypes.SNIFF_LEN`) and, as a hint or fallback, its file name's extension.
+namespace filetypes
+
+/// How `identify` decided.
+@derive(Copy, Eq)
+pub enum Method {
+    /// The bytes matched a magic signature; the extension was absent, unknown or disagreed.
+    Magic
+    /// The file name's extension alone, because no signature matched.
+    Extension
+    /// A magic signature and the extension agreed, or the extension refined the signature
+    /// (a ZIP named `.docx`, text named `.json`).
+    Both
+    /// No signature or known extension: the content looked like text, binary, or was empty.
+    Fallback
+}
+
+/// The method's lowercase name: `magic`, `extension`, `both` or `fallback`.
+pub fn Method.label(m: Method) -> str {
+    match m {
+        .Magic => "magic"
+        .Extension => "extension"
+        .Both => "both"
+        .Fallback => "fallback"
+    }
+}
+
+/// The answer from `identify`.
+pub struct Match {
+    /// Short type name, such as `png`; see `filetypes.all()`.
+    pub name: str
+    /// MIME type, such as `image/png`.
+    pub mime: str
+    /// Canonical extension without the dot, or `""` when the type has none.
+    pub ext: str
+    /// How the type was decided.
+    pub method: Method
+}
+
+priv fn match_of(t: FileType, method: Method) -> Match {
+    Match { name: t.name.clone(), mime: t.mime.clone(), ext: t.ext.clone(), method }
+}
+
+priv fn named(name: str, method: Method) -> Match {
+    let t = by_name(name) ?? fallback_type()
+    match_of(t, method)
+}
+
+priv fn fallback_type() -> FileType {
+    FileType { name: "binary", mime: "application/octet-stream", ext: "bin", exts: [], parent: "", magic: false, description: "" }
+}
+
+/// Identifies a file from `head`, its leading bytes, and `file_name`, which may be `""` or a
+/// path; only its extension is used. Bytes past `SNIFF_LEN` are ignored.
+///
+/// A magic signature wins over a disagreeing extension. An extension is used alone when no
+/// signature matches. Empty input is `empty`; anything else unknown is `text` or `binary`.
+pub fn identify(head: [u8], file_name: str) -> Match {
+    let d = if head.len() > SNIFF_LEN { head[0..SNIFF_LEN] } else { head }
+    if d.is_empty() {
+        return named("empty", .Fallback)
+    }
+    let magic = sniff(d)
+    let by_ext = by_extension(extension_of(file_name))
+    if magic != "" {
+        if by_ext is .Some(t) {
+            if t.name == magic {
+                return match_of(t, .Both)
+            }
+            if t.parent == magic || (magic == "xml" && t.parent == "text") {
+                return match_of(t, .Both)
+            }
+        }
+        return named(magic, .Magic)
+    }
+    let text = looks_like_text(d)
+    if by_ext is .Some(t) {
+        // Text named `.json` or `.csv` is that format; both checks agree.
+        if text && (t.parent == "text" || t.name == "text") {
+            return match_of(t, .Both)
+        }
+        return match_of(t, .Extension)
+    }
+    if text { named("text", .Fallback) } else { named("binary", .Fallback) }
+}
+
+/// Identifies `head` with no file name: magic signatures and the text check only.
+pub fn identify_bytes(head: [u8]) -> Match {
+    identify(head, "")
+}
