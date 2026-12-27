@@ -12,6 +12,12 @@ priv fn has(d: [u8], at: u64, sig: [u8]) -> bool {
     at + sig.len() <= d.len() && std.bytes.eq(d[at..at + sig.len()], sig)
 }
 
+/// The offset of the first `sig` in `d[from..to]`, or `to` when there is none. Unlike
+/// `std.bytes.find`, a `from` past `to` is allowed and finds nothing.
+priv fn find(d: [u8], from: u64, to: u64, sig: [u8]) -> u64 {
+    if from > to { to } else { std.bytes.find(d, from, to, sig) }
+}
+
 priv fn u16_le(d: [u8], at: u64) -> u64 {
     d[at].to_u64() | (d[at + 1].to_u64() << 8)
 }
@@ -274,7 +280,7 @@ priv fn markup_kind(d: [u8]) -> str {
         return ""
     }
     let limit = std.num.min(n, 4096)
-    let has_svg = std.bytes.find(d, start, limit, b"<svg") < limit
+    let has_svg = find(d, start, limit, b"<svg") < limit
     if starts_ci(d, start, "<svg") {
         return "svg"
     }

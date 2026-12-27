@@ -82,6 +82,27 @@ test "svg html and xml are text with markup" {
     assert identify(b"<svg/>", "").mime == "image/svg+xml"
 }
 
+/// `prefix`, then `count` spaces, then `rest`.
+priv fn spaced(prefix: [u8], count: u64, rest: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(prefix)
+    for _ in 0..count {
+        b.push_byte(' ')
+    }
+    b.push_bytes(rest)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+test "markup after more than 4 KiB of leading whitespace" {
+    assert how(spaced(b"", 4095, b"<root/>"), "big.xml") == "xml/both"
+    assert how(spaced(b"", 4096, b"<root/>"), "big.xml") == "xml/both"
+    assert how(spaced(b"", 5000, b"<root/>"), "big.xml") == "xml/both"
+    assert how(spaced(b"\xef\xbb\xbf", 5000, b"<root/>"), "big.xml") == "xml/both"
+    assert kind(spaced(b"", 5000, b"<?xml version=\"1.0\"?><a/>")) == "xml"
+    assert kind(spaced(b"", 5000, b"<svg/>")) == "svg"
+    assert kind(spaced(b"", 5000, b"<html></html>")) == "html"
+}
+
 test "documents and rtf" {
     assert kind(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n") == "pdf"
     assert kind(b"\n\n%PDF-1.4\n") == "pdf"
