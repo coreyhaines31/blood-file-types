@@ -36,6 +36,11 @@ printf '%%PDF-1.7\n' > doc.pdf
 printf 'hello, world\n' > notes
 printf '\000\001\002\003' > song.mp3
 : > empty
+# 5000 spaces, then a tag: past the 4096-byte markup search limit.
+{ printf '%5000s' ''; printf '<root/>'; } > big.xml
+# A local header with a data descriptor (flags 8) and an extra field of 200 bytes that
+# runs past the end of the file.
+printf 'PK\003\004\024\000\010\000\000\000\000\000\000\000\000\000\000\000\005\000\000\000\005\000\000\000\011\000\310\000hello.txthelloPK\001\002' > dd.zip
 
 expect 0 'photo.jpg: image/png (png, .png, magic)' photo.jpg
 expect 0 '"name":"gzip"' --json archive.bin
@@ -43,6 +48,8 @@ expect 0 'doc.pdf: application/pdf (pdf, .pdf, both)' doc.pdf
 expect 0 'notes: text/plain (text, .txt, fallback)' notes
 expect 0 'song.mp3: audio/mpeg (mp3, .mp3, extension)' song.mp3
 expect 0 'empty: application/x-empty (empty, fallback)' empty
+expect 0 'big.xml: application/xml (xml, .xml, both)' big.xml
+expect 0 'dd.zip: application/zip (zip, .zip, both)' dd.zip
 expect 0 'docx ' list
 expect 0 '"name":"png"' list --json
 expect 0 'Usage:' --help
