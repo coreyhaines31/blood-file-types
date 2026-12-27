@@ -238,7 +238,7 @@ priv fn zip_kind(d: [u8]) -> str {
         // With a data descriptor (flag bit 3) the sizes here are zero: search for the next
         // local header instead of skipping by size.
         let next = if (flags & 8) != 0 {
-            std.bytes.find(d, data_at, n, b"PK\x03\x04")
+            find(d, data_at, n, b"PK\x03\x04")
         } else {
             data_at + csize
         }

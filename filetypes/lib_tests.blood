@@ -143,6 +143,34 @@ test "zip based formats" {
     assert identify(zip_of(["word/document.xml"], ""), "").mime == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 }
 
+/// A one-entry ZIP (`hello.txt`) whose local header claims `extra_len` extra bytes, more
+/// than the archive holds, and has general purpose flags `flags`.
+priv fn zip_with_long_extra(flags: u16, extra_len: u16) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(b"PK\x03\x04")
+    b.push_u16_le(20)
+    b.push_u16_le(flags)
+    b.push_u16_le(0)
+    b.push_u32_le(0)
+    b.push_u32_le(0)
+    b.push_u32_le(5)
+    b.push_u32_le(5)
+    b.push_u16_le(9)
+    b.push_u16_le(extra_len)
+    b.push_str("hello.txt")
+    b.push_str("hello")
+    b.push_bytes(b"PK\x01\x02")
+    std.bytes.Bytes.into_vec(move b)
+}
+
+test "zip whose extra field runs past the window" {
+    assert how(zip_with_long_extra(8, 90), "a.zip") == "zip/both"
+    assert how(zip_with_long_extra(8, 200), "a.zip") == "zip/both"
+    assert how(zip_with_long_extra(8, 60000), "a.zip") == "zip/both"
+    assert how(zip_with_long_extra(0, 60000), "a.zip") == "zip/both"
+    assert kind(zip_with_long_extra(8, 60000)) == "zip"
+}
+
 test "zip refined by extension when entries do not say" {
     // An OOXML file whose part folders sit past what we read: the extension decides.
     let z = zip_of(["[Content_Types].xml"], "")
