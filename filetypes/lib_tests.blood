@@ -1,0 +1,341 @@
+namespace filetypes
+
+/// `name/method` for `d` named `file`.
+priv fn how(d: [u8], file: str) -> str {
+    let m = identify(d, file)
+    "${m.name}/${m.method.label()}"
+}
+
+/// The type name for `d` with no file name.
+priv fn kind(d: [u8]) -> str {
+    identify(d, "").name
+}
+
+/// `len` zero bytes with `sig` written at offset `at`.
+priv fn at_offset(sig: [u8], at: u64, len: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(len)
+    for _ in 0..at {
+        b.push_byte(0)
+    }
+    b.push_bytes(sig)
+    while b.len() < len {
+        b.push_byte(0)
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Appends one stored (uncompressed) ZIP local file entry.
+priv fn zip_entry(mut b: std.bytes.Bytes, name: str, data: str) {
+    b.push_bytes(b"PK\x03\x04")
+    b.push_u16_le(20)
+    b.push_u16_le(0)
+    b.push_u16_le(0)
+    b.push_u32_le(0)
+    b.push_u32_le(0)
+    b.push_u32_le(data.len().to_u32())
+    b.push_u32_le(data.len().to_u32())
+    b.push_u16_le(name.len().to_u16())
+    b.push_u16_le(0)
+    b.push_str(name)
+    b.push_str(data)
+}
+
+/// A ZIP archive holding stored entries with these names (each holding `x`), except that a
+/// first entry named `mimetype` holds `mimetype`.
+priv fn zip_of(names: Vec<str>, mimetype: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    if !mimetype.is_empty() {
+        zip_entry(mut b, "mimetype", mimetype)
+    }
+    for n in names {
+        zip_entry(mut b, n, "x")
+    }
+    b.push_bytes(b"PK\x01\x02")
+    std.bytes.Bytes.into_vec(move b)
+}
+
+test "images by magic" {
+    assert kind(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR") == "png"
+    assert kind(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00") == "jpeg"
+    assert kind(b"\xff\xd8\xff\xdb\x00\x43") == "jpeg"
+    assert kind(b"GIF87a\x01\x00\x01\x00") == "gif"
+    assert kind(b"GIF89a\x01\x00\x01\x00") == "gif"
+    assert kind(b"RIFF\x1a\x00\x00\x00WEBPVP8 ") == "webp"
+    assert kind(b"BM\x3a\x00\x00\x00\x00\x00\x00\x00\x36\x00\x00\x00\x28\x00\x00\x00") == "bmp"
+    assert kind(b"II*\x00\x08\x00\x00\x00") == "tiff"
+    assert kind(b"MM\x00*\x00\x00\x00\x08") == "tiff"
+    assert kind(b"\x00\x00\x01\x00\x01\x00\x10\x10") == "ico"
+    assert kind(b"\x00\x00\x02\x00\x01\x00\x10\x10") == "cur"
+    assert kind(b"8BPS\x00\x01") == "psd"
+    assert kind(b"\x00\x00\x00\x1cftypavif\x00\x00\x00\x00avifmif1") == "avif"
+    assert kind(b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic") == "heic"
+    assert kind(b"\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00mif1heic") == "heic"
+}
+
+test "svg html and xml are text with markup" {
+    assert kind(b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>") == "svg"
+    assert kind(b"\xef\xbb\xbf\n  <?xml version=\"1.0\"?>\n<!-- c -->\n<svg width=\"1\"/>") == "svg"
+    assert kind(b"<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\">\n<svg/>") == "svg"
+    assert kind(b"<?xml version=\"1.0\"?><note><to>a</to></note>") == "xml"
+    assert kind(b"<!doctype html>\n<html><body>hi</body></html>") == "html"
+    assert kind(b"<HTML><BODY>hi</BODY></HTML>") == "html"
+    assert identify(b"<svg/>", "").mime == "image/svg+xml"
+}
+
+/// `prefix`, then `count` spaces, then `rest`.
+priv fn spaced(prefix: [u8], count: u64, rest: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(prefix)
+    for _ in 0..count {
+        b.push_byte(' ')
+    }
+    b.push_bytes(rest)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+test "markup after more than 4 KiB of leading whitespace" {
+    assert how(spaced(b"", 4095, b"<root/>"), "big.xml") == "xml/both"
+    assert how(spaced(b"", 4096, b"<root/>"), "big.xml") == "xml/both"
+    assert how(spaced(b"", 5000, b"<root/>"), "big.xml") == "xml/both"
+    assert how(spaced(b"\xef\xbb\xbf", 5000, b"<root/>"), "big.xml") == "xml/both"
+    assert kind(spaced(b"", 5000, b"<?xml version=\"1.0\"?><a/>")) == "xml"
+    assert kind(spaced(b"", 5000, b"<svg/>")) == "svg"
+    assert kind(spaced(b"", 5000, b"<html></html>")) == "html"
+}
+
+test "documents and rtf" {
+    assert kind(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n") == "pdf"
+    assert kind(b"\n\n%PDF-1.4\n") == "pdf"
+    assert kind(b"{\\rtf1\\ansi hello}") == "rtf"
+}
+
+test "archives and compression" {
+    assert kind(b"PK\x05\x06\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00") == "zip"
+    assert kind(zip_of(["hello.txt", "b/c.txt"], "")) == "zip"
+    assert kind(b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03") == "gzip"
+    assert kind(b"BZh91AY&SY") == "bzip2"
+    assert kind(b"\xfd7zXZ\x00\x00\x04") == "xz"
+    assert kind(b"\x28\xb5\x2f\xfd\x04\x00") == "zstd"
+    assert kind(b"7z\xbc\xaf\x27\x1c\x00\x04") == "7z"
+    assert kind(b"Rar!\x1a\x07\x00\xcf\x90") == "rar"
+    assert kind(b"Rar!\x1a\x07\x01\x00\x33\x92") == "rar"
+    assert kind(at_offset(b"ustar\x0000", 257, 512)) == "tar"
+    assert kind(at_offset(b"ustar  \x00", 257, 512)) == "tar"
+}
+
+test "tar needs its magic at offset 257 exactly" {
+    // 512 zero bytes with the magic one byte late is not tar; it is binary.
+    assert kind(at_offset(b"ustar\x0000", 258, 512)) == "binary"
+    // A file too short to reach offset 257 is not tar either.
+    assert kind(b"ustar\x00") == "binary"
+}
+
+test "zip based formats" {
+    assert kind(zip_of(["[Content_Types].xml", "_rels/.rels", "word/document.xml"], "")) == "docx"
+    assert kind(zip_of(["[Content_Types].xml", "_rels/.rels", "xl/workbook.xml"], "")) == "xlsx"
+    assert kind(zip_of(["[Content_Types].xml", "_rels/.rels", "ppt/presentation.xml"], "")) == "pptx"
+    assert kind(zip_of(["META-INF/container.xml", "OEBPS/content.opf"], "application/epub+zip")) == "epub"
+    assert kind(zip_of(["content.xml"], "application/vnd.oasis.opendocument.text")) == "odt"
+    assert kind(zip_of(["content.xml"], "application/vnd.oasis.opendocument.spreadsheet")) == "ods"
+    assert kind(zip_of(["content.xml"], "application/vnd.oasis.opendocument.presentation")) == "odp"
+    assert kind(zip_of(["META-INF/MANIFEST.MF", "com/example/Main.class"], "")) == "jar"
+    assert kind(zip_of(["AndroidManifest.xml", "META-INF/MANIFEST.MF", "classes.dex"], "")) == "apk"
+    assert identify(zip_of(["word/document.xml"], ""), "").mime == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+}
+
+/// A one-entry ZIP (`hello.txt`) whose local header claims `extra_len` extra bytes, more
+/// than the archive holds, and has general purpose flags `flags`.
+priv fn zip_with_long_extra(flags: u16, extra_len: u16) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(b"PK\x03\x04")
+    b.push_u16_le(20)
+    b.push_u16_le(flags)
+    b.push_u16_le(0)
+    b.push_u32_le(0)
+    b.push_u32_le(0)
+    b.push_u32_le(5)
+    b.push_u32_le(5)
+    b.push_u16_le(9)
+    b.push_u16_le(extra_len)
+    b.push_str("hello.txt")
+    b.push_str("hello")
+    b.push_bytes(b"PK\x01\x02")
+    std.bytes.Bytes.into_vec(move b)
+}
+
+test "zip whose extra field runs past the window" {
+    assert how(zip_with_long_extra(8, 90), "a.zip") == "zip/both"
+    assert how(zip_with_long_extra(8, 200), "a.zip") == "zip/both"
+    assert how(zip_with_long_extra(8, 60000), "a.zip") == "zip/both"
+    assert how(zip_with_long_extra(0, 60000), "a.zip") == "zip/both"
+    assert kind(zip_with_long_extra(8, 60000)) == "zip"
+}
+
+test "zip refined by extension when entries do not say" {
+    // An OOXML file whose part folders sit past what we read: the extension decides.
+    let z = zip_of(["[Content_Types].xml"], "")
+    assert how(z, "report.docx") == "docx/both"
+    assert how(z, "report.xlsx") == "xlsx/both"
+    assert how(z, "report.zip") == "zip/both"
+    assert how(z, "report.png") == "zip/magic"
+    assert how(z, "") == "zip/magic"
+}
+
+test "audio" {
+    assert kind(b"ID3\x04\x00\x00\x00\x00\x00\x00\xff\xfb\x90\x64") == "mp3"
+    assert kind(b"\xff\xfb\x90\x64\x00\x00\x00\x00") == "mp3"
+    assert kind(b"\xff\xf3\x48\xc4\x00\x00") == "mp3"
+    assert kind(b"\xff\xf1\x50\x80\x02\x1f\xfc") == "aac"
+    assert kind(b"RIFF\x24\x00\x00\x00WAVEfmt ") == "wav"
+    assert kind(b"fLaC\x00\x00\x00\x22") == "flac"
+    // FLAC with an ID3v2 tag in front: a 4-byte tag body, then `fLaC`.
+    assert kind(b"ID3\x03\x00\x00\x00\x00\x00\x04abcdfLaC\x00") == "flac"
+    let page = at_offset(b"\x01vorbis", 28, 64)
+    page.items.set(0, 'O')
+    page.items.set(1, 'g')
+    page.items.set(2, 'g')
+    page.items.set(3, 'S')
+    assert kind(page) == "ogg"
+    let opus = at_offset(b"OpusHead", 28, 64)
+    opus.items.set(0, 'O')
+    opus.items.set(1, 'g')
+    opus.items.set(2, 'g')
+    opus.items.set(3, 'S')
+    assert kind(opus) == "opus"
+    assert kind(b"\x00\x00\x00\x20ftypM4A \x00\x00\x00\x00M4A mp42isom") == "m4a"
+}
+
+test "mp3 frame sync rejects reserved fields" {
+    // Layer II (not III) and a reserved sample rate are not MP3 frames.
+    assert kind(b"\xff\xfd\x90\x64\x00\x00") != "mp3"
+    assert kind(b"\xff\xfb\x9c\x64\x00\x00") != "mp3"
+}
+
+test "video" {
+    assert kind(b"\x00\x00\x00\x20ftypisom\x00\x00\x02\x00isomiso2avc1mp41") == "mp4"
+    assert kind(b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom") == "mp4"
+    assert kind(b"\x00\x00\x00\x14ftypqt  \x00\x00\x02\x00qt  ") == "mov"
+    assert kind(b"\x00\x00\x00\x08moov\x00\x00") == "mov"
+    assert kind(b"\x00\x00\x00\x14ftyp3gp4\x00\x00\x00\x003gp4") == "3gp"
+    assert kind(b"\x1a\x45\xdf\xa3\x9f\x42\x86\x81\x01\x42\xf7\x81\x01\x42\x82\x84webm\x42\x87") == "webm"
+    assert kind(b"\x1a\x45\xdf\xa3\xa3\x42\x86\x81\x01\x42\x82\x88matroska\x42\x87") == "mkv"
+    assert kind(b"RIFF\x00\x00\x00\x00AVI LIST") == "avi"
+}
+
+test "fonts executables and databases" {
+    assert kind(b"wOFF\x00\x01\x00\x00") == "woff"
+    assert kind(b"wOF2\x00\x01\x00\x00") == "woff2"
+    assert kind(b"OTTO\x00\x0a\x00\x80") == "otf"
+    assert kind(b"\x00\x01\x00\x00\x00\x0f\x00\x80\x00\x03\x00\x70") == "ttf"
+    assert kind(b"\x00asm\x01\x00\x00\x00") == "wasm"
+    assert kind(b"\x7fELF\x02\x01\x01\x00") == "elf"
+    assert kind(b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01") == "macho"
+    assert kind(b"\xca\xfe\xba\xbe\x00\x00\x00\x02") == "macho"
+    assert kind(b"\xca\xfe\xba\xbe\x00\x00\x00\x34") == "class"
+    assert kind(b"SQLite format 3\x00\x10\x00\x01\x01") == "sqlite"
+    let pe = at_offset(b"PE\x00\x00", 128, 256)
+    pe.items.set(0, 'M')
+    pe.items.set(1, 'Z')
+    pe.items.set(60, 128)
+    assert kind(pe) == "exe"
+    // `MZ` without a PE header at the stored offset is not an executable.
+    let dos = at_offset(b"", 0, 256)
+    dos.items.set(0, 'M')
+    dos.items.set(1, 'Z')
+    assert kind(dos) == "binary"
+}
+
+test "extension fallback when magic is absent" {
+    assert how(b"\x00\x01\x02\x03", "song.mp3") == "mp3/extension"
+    assert how(b"\x00\x01\x02\x03", "dir/PHOTO.JPG") == "jpeg/extension"
+    assert identify(b"\x00\x01\x02\x03", "dir/PHOTO.JPG").ext == "jpg"
+    assert how(b"{\"a\": 1}\n", "data.json") == "json/both"
+    assert how(b"a,b\n1,2\n", "table.csv") == "csv/both"
+    assert how(b"hello\n", "notes.txt") == "text/both"
+    assert how(b"# Title\n", "README.md") == "markdown/both"
+}
+
+test "magic wins over a wrong extension" {
+    let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+    assert how(png, "photo.jpg") == "png/magic"
+    assert how(png, "photo.png") == "png/both"
+    assert how(png, "PHOTO.PNG") == "png/both"
+    assert how(png, "photo") == "png/magic"
+    assert how(b"%PDF-1.4\n", "invoice.docx") == "pdf/magic"
+    assert identify(png, "photo.jpg").mime == "image/png"
+    assert identify(png, "photo.jpg").ext == "png"
+}
+
+test "empty input" {
+    let m = identify(b"", "")
+    assert m.name == "empty"
+    assert m.mime == "application/x-empty"
+    assert m.ext == ""
+    assert m.method == .Fallback
+    // An empty file is empty whatever its name says.
+    assert how(b"", "photo.png") == "empty/fallback"
+}
+
+test "unknown binary and plain text" {
+    assert how(b"\x00\x13\x37\xbe\xef\x00\x01", "") == "binary/fallback"
+    assert identify(b"\x00\x13\x37\xbe\xef\x00\x01", "").mime == "application/octet-stream"
+    assert how(b"\x00\x13\x37\xbe\xef\x00\x01", "blob.unknownext") == "binary/fallback"
+    assert how(b"hello, world\n", "") == "text/fallback"
+    assert how(b"hello, world\n", "file.weird") == "text/fallback"
+    assert identify(b"hello\n", "").mime == "text/plain"
+    assert kind(b"caf\xc3\xa9 \xe6\x97\xa5\xe6\x9c\xac\n") == "text"
+    // A multibyte character cut off by the sniff window is still text.
+    assert kind(b"caf\xc3") == "text"
+    // Invalid UTF-8 and NUL bytes are binary.
+    assert kind(b"caf\xc3\x28 bad") == "binary"
+    assert kind(b"abc\x00def") == "binary"
+    // UTF-16 with a byte order mark is text.
+    assert kind(b"\xff\xfeh\x00i\x00") == "text"
+    // Text that merely starts like a weak signature stays text.
+    assert kind(b"BMW makes cars\n") == "text"
+    assert kind(b"MZ is a prefix\n") == "text"
+}
+
+test "only the sniff window is read" {
+    let b = std.bytes.Bytes.with_capacity(SNIFF_LEN + 100)
+    while b.len() < SNIFF_LEN {
+        b.push_str("plain text line\n")
+    }
+    b.push_bytes(b"\x00\x00\x00\x00")
+    assert kind(b) == "text"
+}
+
+test "extensions come from the last path component" {
+    assert extension_of("photo.JPG") == "jpg"
+    assert extension_of("a/b/archive.tar.gz") == "gz"
+    assert extension_of("C:\\docs\\report.Docx") == "docx"
+    assert extension_of(".bashrc") == ""
+    assert extension_of("dir.d/Makefile") == ""
+    assert extension_of("trailing.") == ""
+    assert extension_of("") == ""
+    assert extension_of("-") == ""
+}
+
+test "table lookups" {
+    assert (by_name("png") ?? fallback_type()).mime == "image/png"
+    assert by_name("nope").is_none()
+    assert (by_extension("JPEG") ?? fallback_type()).name == "jpeg"
+    assert (by_extension("tgz") ?? fallback_type()).name == "gzip"
+    assert by_extension("").is_none()
+    assert by_extension("zzz").is_none()
+}
+
+test "every extension maps back to its own type" {
+    let names: Set<str> = Set.new()
+    for t in all() {
+        assert names.insert(t.name.clone())
+        assert t.ext.is_empty() || t.exts.contains(t.ext)
+        for e in t.exts {
+            let back = by_extension(e) ?? fallback_type()
+            assert back.name == t.name
+        }
+        if !t.parent.is_empty() {
+            assert by_name(t.parent).is_some() || t.parent == "text"
+        }
+    }
+}

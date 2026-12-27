@@ -1,0 +1,229 @@
+/// `filetype`: identify files from their leading bytes and extension.
+namespace filetype
+
+pub const VERSION: str = "0.1.0"
+
+pub const USAGE: str = """
+    filetype: identify files from their leading bytes and extension
+
+    Usage:
+      filetype [--json] [--name NAME] FILE...   identify each FILE (- reads stdin)
+      filetype list [--json]                    list every type filetype knows
+      filetype --help | --version
+
+    Options:
+      --json         print JSON instead of text
+      --name NAME    file name to use as the extension hint for stdin
+      -h, --help     print this help
+      -V, --version  print the version
+
+    Only the first 65536 bytes of each input are read. Nothing is executed or sent anywhere.
+
+    Exit status: 0 when every input was identified, 1 when an input could not be read,
+    2 for bad usage.
+
+    """
+
+/// One identified input, as `--json` prints it.
+@derive(std.Json)
+pub struct Found {
+    pub path: str
+    pub name: str
+    pub mime: str
+    pub ext: str
+    pub method: str
+    pub bytes_read: u64
+}
+
+/// One input that could not be read, as `--json` prints it.
+@derive(std.Json)
+pub struct Unreadable {
+    pub path: str
+    pub error: str
+}
+
+/// What the command line asked for.
+priv struct Request {
+    help: bool = false
+    version: bool = false
+    list: bool = false
+    json: bool = false
+    name: str = ""
+    paths: Vec<str> = []
+    bad: str = ""
+}
+
+priv fn parse(args: Vec<str>) -> Request {
+    let r = Request {}
+    let options_done = false
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        if options_done || a == "-" || !a.starts_with("-") {
+            if r.paths.is_empty() && !r.list && a == "list" && !options_done {
+                r.list = true
+            } else {
+                r.paths.push(a)
+            }
+        } else if a == "--" {
+            options_done = true
+        } else if a == "-h" || a == "--help" {
+            r.help = true
+        } else if a == "-V" || a == "--version" {
+            r.version = true
+        } else if a == "--json" {
+            r.json = true
+        } else if a == "--name" {
+            if i >= args.len() {
+                r.bad = "--name needs a value"
+                return r
+            }
+            r.name = args[i].clone()
+            i += 1
+        } else if a.starts_with("--name=") {
+            let v: view str = a[7..]
+            r.name = v.to_owned()
+        } else {
+            r.bad = "unknown option: $a"
+            return r
+        }
+    }
+    r
+}
+
+/// Runs `filetype` with `args` (without the program name) and answers the exit status.
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let r = parse(args)
+    if !r.bad.is_empty() {
+        std.sys.Stdio.eprintln("filetype: ${r.bad}\nTry 'filetype --help'.")
+        return 2
+    }
+    if r.help {
+        return if write(USAGE) { 0 } else { 1 }
+    }
+    if r.version {
+        return if write("filetype $VERSION\n") { 0 } else { 1 }
+    }
+    if r.list {
+        if !r.paths.is_empty() {
+            std.sys.Stdio.eprintln("filetype: list takes no files\nTry 'filetype --help'.")
+            return 2
+        }
+        return if write(list_output(r.json)) { 0 } else { 1 }
+    }
+    if r.paths.is_empty() {
+        std.sys.Stdio.eprintln("filetype: no input files (use - for stdin)\nTry 'filetype --help'.")
+        return 2
+    }
+    let status: u8 = 0
+    let out = ""
+    let items: Vec<str> = []
+    for p in r.paths {
+        let head = try {
+            if p == "-" { read_stdin()? } else { read_head(p)? }
+        } catch {
+            std.sys.IoError { kind, path: _ } => {
+                let why = reason(kind)
+                std.sys.Stdio.eprintln("filetype: $p: $why")
+                items.push(std.json.encode(Unreadable { path: p.clone(), error: why }))
+                status = 1
+                continue
+            }
+        }
+        let m = if p == "-" { filetypes.identify(head, r.name) } else { filetypes.identify(head, p) }
+        if r.json {
+            items.push(std.json.encode(Found { path: p.clone(), name: m.name.clone(), mime: m.mime.clone(), ext: m.ext.clone(), method: m.method.label(), bytes_read: head.len() }))
+        } else {
+            let ext = if m.ext.is_empty() { "" } else { ".${m.ext}, " }
+            out.push("$p: ${m.mime} (${m.name}, $ext${m.method.label()})\n")
+        }
+    }
+    if r.json {
+        out = "[${std.text.join(items, ",")}]\n"
+    }
+    if !write(out) {
+        return 1
+    }
+    status
+}
+
+priv fn write(s: str) -> bool needs { std.sys.Stdio } {
+    (try std.sys.Stdio.write_out(s)).is_ok()
+}
+
+priv fn reason(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "no such file"
+        .Denied => "permission denied"
+        .NotPermitted => "operation not permitted"
+        .IsDir => "is a directory"
+        .NotDir => "a path component is not a directory"
+        .Invalid => "not a regular file"
+        _ => "cannot be read"
+    }
+}
+
+/// The first `SNIFF_LEN` bytes of the file at `path`. Refuses directories; never reads past
+/// the sniff window, so a huge file costs one small read.
+priv fn read_head(path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlock)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let st = std.sys.Fs.stat_fd(fd)?
+    if st.kind is .Dir {
+        fail std.sys.IoError { kind: .IsDir, path: path.clone() }
+    }
+    let want = std.num.min(st.len, filetypes.SNIFF_LEN)
+    let b = std.bytes.Bytes.with_capacity(want)
+    while b.len() < filetypes.SNIFF_LEN {
+        let got = std.sys.Fs.read_at(fd, b.len(), filetypes.SNIFF_LEN - b.len(), mut b)?
+        if got == 0 {
+            break
+        }
+    }
+    b
+}
+
+/// Up to `SNIFF_LEN` bytes from stdin; stops reading once it has them.
+priv fn read_stdin() -> std.bytes.Bytes needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let b = std.bytes.Bytes.new()
+    while b.len() < filetypes.SNIFF_LEN {
+        if std.sys.Stdio.read_in(mut b)? == 0 {
+            break
+        }
+    }
+    b.truncate(filetypes.SNIFF_LEN)
+    b
+}
+
+priv fn list_output(json: bool) -> str {
+    let types = filetypes.all()
+    if json {
+        return "${std.json.encode(types)}\n"
+    }
+    let name_w: u64 = 0
+    let mime_w: u64 = 0
+    for t in types {
+        name_w = std.num.max(name_w, t.name.len())
+        mime_w = std.num.max(mime_w, t.mime.len())
+    }
+    let out = ""
+    for t in types {
+        let exts = std.text.join(t.exts, ", ")
+        out.push("${pad(t.name, name_w + 2)}${pad(t.mime, mime_w + 2)}$exts\n")
+    }
+    out
+}
+
+priv fn pad(s: str, width: u64) -> str {
+    let out = s.clone()
+    while out.len() < width {
+        out.push(" ")
+    }
+    out
+}
+
+/// The program entry: `filetype` with the process arguments.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    run(std.os.args())
+}

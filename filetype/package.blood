@@ -1,0 +1,9 @@
+Package {
+    name: "filetype"
+    version: "0.1.0"
+    entry: "filetype.main"
+    caps: [.Fs, .Stdio, .Env]
+    deps: [
+        Dep { name: "filetypes", caps: [] }
+    ]
+}
