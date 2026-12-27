@@ -1,0 +1,4 @@
+Workspace {
+    members: ["filetypes"]
+    toolchain: "0.0.24"
+}
