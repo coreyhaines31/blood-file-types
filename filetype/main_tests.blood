@@ -1,0 +1,109 @@
+namespace filetype
+
+test "identifies a file and prints text" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.write("photo.jpg", b"\xff\xd8\xff\xe0\x00\x10JFIF\x00")?
+        assert run(["photo.jpg"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "photo.jpg: image/jpeg (jpeg, .jpg, both)\n"
+    }
+}
+
+test "magic wins over the name and json lists every input" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.write("archive.bin", b"\x1f\x8b\x08\x00\x00\x00\x00\x00")?
+        std.sys.Fs.write("notes", b"hello\n")?
+        assert run(["--json", "archive.bin", "notes"]) == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out == "[{\"path\":\"archive.bin\",\"name\":\"gzip\",\"mime\":\"application/gzip\",\"ext\":\"gz\",\"method\":\"magic\",\"bytes_read\":8},{\"path\":\"notes\",\"name\":\"text\",\"mime\":\"text/plain\",\"ext\":\"txt\",\"method\":\"fallback\",\"bytes_read\":6}]\n"
+    }
+}
+
+test "reads stdin with a name hint" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("a,b\n1,2\n")
+        assert run(["--name", "table.csv", "-"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "-: text/csv (csv, .csv, both)\n"
+    }
+}
+
+test "empty stdin is empty" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert run(["-"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "-: application/x-empty (empty, fallback)\n"
+    }
+}
+
+test "missing file exits 1 and still reports the others" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.write("a.png", b"\x89PNG\r\n\x1a\n")?
+        assert run(["missing.bin", "a.png"]) == 1
+        assert std.sys.Stdio.Capture.stdout_text()? == "a.png: image/png (png, .png, both)\n"
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("missing.bin: no such file")
+    }
+}
+
+test "missing file in json is an error object" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert run(["--json", "nope"]) == 1
+        assert std.sys.Stdio.Capture.stdout_text()? == "[{\"path\":\"nope\",\"error\":\"no such file\"}]\n"
+    }
+}
+
+test "a directory is not a file" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("dir")?
+        assert run(["dir"]) == 1
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("dir: ")
+    }
+}
+
+test "bad usage exits 2" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert run([]) == 2
+        assert run(["--bogus", "x"]) == 2
+        assert run(["--name"]) == 2
+        assert run(["list", "extra"]) == 2
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("unknown option: --bogus")
+    }
+}
+
+test "help and version exit 0" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert run(["--help"]) == 0
+        assert run(["-V"]) == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.starts_with("filetype: identify files")
+        assert out.contains("filetype list [--json]")
+        assert out.ends_with("filetype 0.1.0\n")
+    }
+}
+
+test "list prints every type" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert run(["list"]) == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.lines().len() == filetypes.all().len()
+        assert out.starts_with("png         image/png ")
+        assert out.contains("\ndocx ")
+    }
+}
+
+test "list json decodes back to the table" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert run(["list", "--json"]) == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        let back = std.json.decode<Vec<filetypes.FileType>>(out)?
+        assert back.len() == filetypes.all().len()
+        assert back[0].name == "png"
+        assert back[0].exts[0] == "png"
+    }
+}
+
+test "a file named list after -- is a file" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.write("list", b"hi\n")?
+        assert run(["--", "list"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "list: text/plain (text, .txt, fallback)\n"
+    }
+}
