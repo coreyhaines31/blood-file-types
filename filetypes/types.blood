@@ -4,6 +4,7 @@ namespace filetypes
 
 /// One file type: a short name, its MIME type, its canonical extension and the other
 /// extensions it goes by.
+@derive(std.Json)
 pub struct FileType {
     /// Short stable name, such as `png` or `docx`.
     pub name: str
